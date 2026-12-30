@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <list>
 #include <string>
 
 #include "message.h"
@@ -130,6 +131,8 @@ struct PacketSocket {
   std::string iface_mame;
 
   PacketSocket(std::string network_iface);
+  PacketSocket(const PacketSocket&) = delete;
+  PacketSocket& operator=(const PacketSocket&) = delete;
 
   ~PacketSocket();
 
@@ -143,10 +146,11 @@ struct PacketSocket {
   void blockingSend(void* buf, size_t buf_size);
 
  private:
-  inline void _cleanup() {
-    assert(socketfd != -1);
-    close(socketfd);
-    socketfd = -1;  // just in case
+  inline void _cleanup() noexcept {
+    if (socketfd >= 0) {
+      close(socketfd);
+      socketfd = -1;
+    }
   }
 };
 
@@ -156,8 +160,50 @@ class SocketManager {
   std::unordered_map<std::string, MAC_addr> _macs{};
   std::unordered_map<std::string, uint32_t> _ips;
 
+  // buffers
+  class buffer {
+    friend class SocketManager;
+
+   public:
+    buffer() = default;
+    buffer(const buffer&) = delete;
+    buffer& operator=(const buffer&) = delete;
+
+    buffer(buffer&& other) {
+      std::swap(_buffer, other._buffer);
+      std::swap(_mgr, other._mgr);
+    }
+
+    ~buffer() {
+      if (_mgr != nullptr) {
+        _mgr->recycle_buffer(_buffer);
+      }
+    }
+
+    inline void* get() { return _buffer; }
+
+    template <typename T>
+    inline T& cast() {
+      // TODO: memory aligment check!
+      return *std::launder(reinterpret_cast<T*>(_buffer));
+    }
+
+   private:
+    void* _buffer = nullptr;
+    SocketManager* _mgr = nullptr;
+  };
+
+  std::list<void*> _free_buffers;
+
+  void recycle_buffer(void* buf);
+
  public:
+  buffer get_buffer();
   SocketManager() = default;
+  ~SocketManager();
+  SocketManager(const SocketManager&) = delete;
+  SocketManager& operator=(const SocketManager&) = delete;
+
   void addConnection(std::string network_iface);
 
   void L2recvApplyAll(void* buf, size_t buf_size,
@@ -220,7 +266,7 @@ class SocketManager {
     for (auto& [ifname, sock] : _sockets) {
       rc = sock.recv(buf, buf_size);
       if (rc != -1) {
-        L3Apply(buf, buf_size, std::string(ifname), callbacks...);
+        L3Apply(buf, rc, std::string(ifname), callbacks...);
       }
     }
   }

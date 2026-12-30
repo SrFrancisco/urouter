@@ -48,17 +48,14 @@ void ARP_Table::print_arp_table() {
   std::cout << " --- END ARP TABLE ---" << std::endl << std::endl;
 }
 
-ARP_Service::ARP_Service(SocketManager& socket_manager, char* buf,
-                         size_t buf_len)
-    : _socket_manager(socket_manager),
-      _BROADCAST(MAC_addr::bcast()),
-      buffer(buf),
-      buffer_len(buf_len) {
-  std::memset(buffer, 0, buf_len);
-}
+ARP_Service::ARP_Service(SocketManager& socket_manager)
+    : _socket_manager(socket_manager), _BROADCAST(MAC_addr::bcast()) {}
 
 void ARP_Service::broadcast_arp_requests(uint32_t target_ip_no) {
   // TODO: Impl circular buffer
+  auto buffer_d = _socket_manager.get_buffer();
+  char* buffer = static_cast<char*>(buffer_d.get());
+
   size_t stride =
       generate_ether_header(buffer, MAX_BUFFER, ARP, _own_addr, _BROADCAST);
   assert(MAX_BUFFER >= sizeof(arp_request) + stride);
@@ -87,6 +84,11 @@ void ARP_Service::process_arp_request(char* buf, size_t buf_size, size_t stride,
   assert(MAX_BUFFER >= stride + sizeof(arp_request));
   assert(stride < buf_size && buf_size <= MAX_BUFFER);
 
+  if (buf_size < 14) {
+    std::cout << "Packet is too small for ARP, discarding" << std::endl;
+    return;
+  }
+
   ASSERT_ALIGNMENT(stride + buf, arp_request);
   struct arp_request* req =
       std::launder(reinterpret_cast<struct arp_request*>(stride + buf));
@@ -103,6 +105,9 @@ void ARP_Service::process_arp_request(char* buf, size_t buf_size, size_t stride,
     auto remote_mac = MAC_addr::from_c_struct(req->sha);
     auto remote_ip = ntohl(req->spa);
     _arp_table.insert_or_update({remote_ip, remote_mac});
+
+    auto buffer_d = _socket_manager.get_buffer();
+    char* buffer = static_cast<char*>(buffer_d.get());
 
     size_t stride =
         generate_ether_header(buffer, MAX_BUFFER, ARP, _own_addr, remote_mac);

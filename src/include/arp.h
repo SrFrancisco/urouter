@@ -37,12 +37,8 @@ class ARP_Service {
   SocketManager& _socket_manager;
   MAC_addr _BROADCAST;
 
-  // buffer for preparing packets
-  char* buffer;
-  size_t buffer_len;
-
  public:
-  ARP_Service(SocketManager& socket_manager, char* buf, size_t buf_len);
+  ARP_Service(SocketManager& socket_manager);
 
   void broadcast_arp_requests(uint32_t target_ip);
   void process_arp_request(char* buf, size_t buf_size, size_t stride,
