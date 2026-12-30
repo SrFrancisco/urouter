@@ -1,23 +1,31 @@
 #include "socket.h"
 #include "message.h"
+#include "util.h"
 #include <cassert>
 #include <cerrno>
 #include <cstddef>
+#include <arpa/inet.h>
+#include <linux/sockios.h>
 #include <net/ethernet.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <cstring>
 #include <type_traits>
+#include <utility>
 
-RawSocket::~RawSocket() { _cleanup(); }
+PacketSocket::~PacketSocket() { _cleanup(); }
 
-RawSocket::RawSocket(std::string network_iface) : iface_mame(network_iface) {
+PacketSocket::PacketSocket(std::string network_iface)
+    : iface_mame(network_iface) {
   // Initialize dest struct
   // see packet(7) man
   
-  static_assert(   std::is_trivially_default_constructible_v<struct sockaddr_ll> 
-                && std::is_trivially_destructible_v<struct sockaddr_ll>, 
-                     "struct needs to have implicit lifetime");
-  static_assert(   std::is_trivially_default_constructible_v<struct sockaddr> 
-                && std::is_trivially_destructible_v<struct sockaddr>, 
-                     "struct needs to have implicit lifetime");
+  static_assert(std::is_trivially_default_constructible_v<struct sockaddr_ll> &&
+                    std::is_trivially_destructible_v<struct sockaddr_ll>,
+                "struct needs to have implicit lifetime");
+  static_assert(std::is_trivially_default_constructible_v<struct sockaddr> &&
+                    std::is_trivially_destructible_v<struct sockaddr>,
+                "struct needs to have implicit lifetime");
 
   memset(&socket_addr, 0, sizeof(struct sockaddr_ll));
   // To send packets: specify sll_family, sll_addr, sll_halen, sll_ifindex, and
@@ -39,7 +47,7 @@ RawSocket::RawSocket(std::string network_iface) : iface_mame(network_iface) {
   }
 }
 
-void RawSocket::blockingSend(void *buf, size_t buf_size) {
+void PacketSocket::blockingSend(void *buf, size_t buf_size) {
   std::cout << "==> Sending msg" << std::endl;
   assert(buf != nullptr);
   assert(socketfd > 0);
@@ -51,7 +59,7 @@ void RawSocket::blockingSend(void *buf, size_t buf_size) {
   return;
 }
 
-void RawSocket::blockingRecv(void *buf, size_t buf_size) {
+void PacketSocket::blockingRecv(void *buf, size_t buf_size) {
   int rc = ::recv(socketfd, buf, buf_size, 0);
   if (rc == -1) {
     std::cerr << "Err in recv with errno " << errno << std::endl;
@@ -59,8 +67,7 @@ void RawSocket::blockingRecv(void *buf, size_t buf_size) {
   }
 }
 
-ssize_t RawSocket::recv(void* buf, size_t buf_size)
-{
+ssize_t PacketSocket::recv(void *buf, size_t buf_size) {
   int rc = ::recv(socketfd, buf, buf_size, 0);
   if (rc == -1 && errno != EAGAIN) {
     std::cerr << "Err in recv with errno " << errno << std::endl;
@@ -71,16 +78,18 @@ ssize_t RawSocket::recv(void* buf, size_t buf_size)
 
 size_t generate_ether_header(char *buffer, size_t buf_size, uint16_t protocol,
                              MAC_addr &src, MAC_addr &dest) {
-  
-  static_assert(   std::is_trivially_default_constructible_v<struct ether_header> 
-                && std::is_trivially_destructible_v<struct ether_header>, 
-                     "struct needs to have implicit lifetime");
-                  
+
+  static_assert(
+      std::is_trivially_default_constructible_v<struct ether_header> &&
+          std::is_trivially_destructible_v<struct ether_header>,
+      "struct needs to have implicit lifetime");
+
   assert(buf_size >= sizeof(struct ether_header));
   ASSERT_ALIGNMENT(buffer, struct ether_header);
 
   memset(buffer, 0, sizeof(struct ether_header));
-  struct ether_header *header = std::launder(reinterpret_cast<struct ether_header *>(buffer));
+  struct ether_header *header =
+      std::launder(reinterpret_cast<struct ether_header *>(buffer));
 
   header->ether_type = htons(protocol);
   std::copy(std::begin(src.addr), std::end(src.addr), header->ether_shost);
@@ -89,20 +98,49 @@ size_t generate_ether_header(char *buffer, size_t buf_size, uint16_t protocol,
   return sizeof(struct ether_header);
 }
 
-void SocketManager::addConnection(std::string network_iface)
-{
-  assert(!_sockets.contains(network_iface));
+void SocketManager::addConnection(std::string network_iface) {
+  U_ASSERT(!_sockets.contains(network_iface));
+  U_ASSERT(!_macs.contains(network_iface));
+  U_ASSERT(!_ips.contains(network_iface));
+
   _sockets.emplace(network_iface, network_iface);
+
+  auto& socket = _sockets.at(network_iface);
+
+  // set mac
+  struct ifreq ifr;
+  U_ASSERT(socket.iface_mame.size() < IFNAMSIZ);
+  memcpy(ifr.ifr_name, socket.iface_mame.c_str(), IFNAMSIZ);
+  U_ASSERT(ioctl(socket.socketfd, SIOCGIFHWADDR, &ifr) == 0);
+  const uint8_t* u_mac = (uint8_t*)ifr.ifr_hwaddr.sa_data;
+  printf("Local MAC Address : %02x:%02x:%02x:%02x:%02x:%02x\n", u_mac[0],
+         u_mac[1], u_mac[2], u_mac[3], u_mac[4], u_mac[5]);
+  auto [it, ins] = _macs.try_emplace(network_iface, MAC_addr{});
+  U_ASSERT(ins);
+  memcpy(it->second.addr.data(), u_mac, 6);
+  
+  // set ip
+  struct ifreq ifr_ip;
+  assert(socket.iface_mame.size() < IFNAMSIZ);
+  memcpy(ifr_ip.ifr_name, socket.iface_mame.c_str(), IFNAMSIZ);
+  if (ioctl(socket.socketfd, SIOCGIFADDR, &ifr_ip) == 0) {
+    auto addr = (struct sockaddr_in*)&ifr_ip.ifr_addr;
+    auto address = inet_ntoa(addr->sin_addr);
+    std::cout << "IP ADDR: " << address << std::endl;
+    _ips.emplace(network_iface,inet_addr(address));
+  } else {
+    // could not get the IP addr
+    // TODO: This could be expected behaviour in I want to implement DHCP
+    U_ASSERT(false);  // for now we assume if must have one
+  }
 }
 
-void SocketManager::broadcast(void* buf, size_t buf_size)
-{
-  for(auto& [ifname,sock] : _sockets)
+void SocketManager::broadcast(void *buf, size_t buf_size) {
+  for (auto &[ifname, sock] : _sockets)
     sock.blockingSend(buf, buf_size);
 }
 
-void SocketManager::sendTo(std::string iface, void* buf, size_t buf_size)
-{
+void SocketManager::sendTo(std::string iface, void *buf, size_t buf_size) {
   assert(_sockets.contains(iface));
-  _sockets.at(iface).blockingRecv(buf, buf_size);
+  _sockets.at(iface).blockingSend(buf, buf_size);
 }

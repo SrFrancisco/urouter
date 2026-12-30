@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#define ASSERT_ALIGNMENT(BUF,TYPE) \
+#define ASSERT_ALIGNMENT(BUF, TYPE) \
   (assert(reinterpret_cast<uintptr_t>(BUF) % alignof(TYPE) == 0))
 
 template <typename T>

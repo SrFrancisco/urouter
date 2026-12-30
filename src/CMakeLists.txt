@@ -19,12 +19,19 @@ include_directories(include)
 file(GLOB_RECURSE ROUTER_LIB_SRC
     "lib/*.cpp")
 
-file(GLOB BIN_SRC "bin/*.cpp")
+file(GLOB BIN_SRC "bin/**/*.cpp")
 add_library(Router STATIC ${ROUTER_LIB_SRC})
 target_include_directories(Router PUBLIC include)
 
-foreach(bin_file ${BIN_SRC})
+foreach(bin_file IN LISTS BIN_SRC)
     get_filename_component(bin_name ${bin_file} NAME_WE)
+    file(RELATIVE_PATH bin_rel "${CMAKE_SOURCE_DIR}/bin" "${bin_file}")
+    get_filename_component(bin_subdir "${bin_rel}" DIRECTORY)
+
     add_executable(${bin_name} ${bin_file})
     target_link_libraries(${bin_name} PRIVATE Router)
+
+    set_target_properties("${bin_name}" PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${BUILD_DIR}/${bin_subdir}"
+    )
 endforeach()
