@@ -19,7 +19,8 @@ include_directories(include)
 file(GLOB_RECURSE ROUTER_LIB_SRC
     "lib/*.cpp")
 
-file(GLOB BIN_SRC "bin/**/*.cpp")
+file(GLOB_RECURSE BIN_SRC CONFIGURE_DEPENDS
+       "${CMAKE_SOURCE_DIR}/bin/*.cpp")
 add_library(Router STATIC ${ROUTER_LIB_SRC})
 target_include_directories(Router PUBLIC include)
 
